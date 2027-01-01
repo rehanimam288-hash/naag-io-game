@@ -30,12 +30,24 @@ input{font-size:20px;font-weight:700;padding:12px 18px;border-radius:999px;borde
 const c=document.getElementById('game'),x=c.getContext('2d'),$=id=>document.getElementById(id);
 const WORLD=2600;
 let W,H,playing=false,last=0,cam={x:0,y:0},mouse={x:0,y:0,down:false},keys={};
-let player,bots=[],foods=[],powers=[],parts=[],feed=[],kills=0,runKills=0,streak=0,rainT=35,magnetT=0,shieldT=0,runT=0,spawnProtect=0,level=1,deaths=0,lastInter=0,freeReviveUsed=false,startBonus=false,pendingReward=null,bossWarned=false,reviveTimer=null,chosenCol='#22c55e',coins=+(localStorage.getItem('naagioCoins')||0),hat=localStorage.getItem('naagioHat')||'',eaten=0,missionIdx=0,baseEaten=0,baseKills=0,bossT=70,boss=null,best=+(localStorage.getItem('naagioBest')||0);
+let player,bots=[],foods=[],powers=[],parts=[],feed=[],kills=0,runKills=0,streak=0,rainT=35,magnetT=0,shieldT=0,runT=0,spawnProtect=0,level=1,deaths=0,lastInter=0,freeReviveUsed=false,startBonus=false,pendingReward=null,bossWarned=false,reviveTimer=null,chosenCol='#22c55e',coins=+(localStorage.getItem('naagioCoins')||0),hat=localStorage.getItem('naagioHat')||'',eaten=0,missionIdx=0,baseEaten=0,baseKills=0,missionCd=0,bossT=70,boss=null,best=+(localStorage.getItem('naagioBest')||0);
 const NAMES=['Raja','Maa','Chhotu','Cobra','Nagu','Sheru','Billi','Mongoose','King','Queen','Tiger','Falcon','Rocky','Simba','Zoya','Arjun','Priya','Dev','Kiran','Rani'];
 const COLORS=['#22c55e','#eab308','#ef4444','#3b82f6','#a855f7','#ec4899','#f97316','#14b8a6','#84cc16','#f43f5e'];
 const LEVELS=[[0,'Chhotu Naag'],[25,'Naag'],[45,'Bada Naag'],[70,'Cobra King'],[100,'Raja Naag'],[140,'Maha Naag'],[190,'Naag Devta'],[250,'🐉 DRAGON NAAG']];
 const MISSIONS=[{txt:'Eat 40 orbs',goal:40,key:'eaten'},{txt:'Defeat 2 snakes',goal:2,key:'kills'},{txt:'Reach length 60',goal:60,key:'len'},{txt:'Eat 120 orbs',goal:120,key:'eaten'},{txt:'Defeat 5 snakes',goal:5,key:'kills'},{txt:'Reach length 120',goal:120,key:'len'}];
-let AC=null;function beep(f,d,t='triangle',v=.12){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=t;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+let AC=null,activeBeeps=0;const lastBeepAt={};
+function beep(f,d,t='triangle',v=.12){try{
+  const now=performance.now();
+  if(activeBeeps>=4)return;                       // ek time par zyada se zyada 4 awaazein
+  if(lastBeepAt[f]&&now-lastBeepAt[f]<120)return; // ek hi awaaz baar-baar nahi bajegi
+  lastBeepAt[f]=now;
+  AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+  if(AC.state==='suspended')AC.resume();
+  const o=AC.createOscillator(),g=AC.createGain();o.type=t;o.frequency.value=f;
+  g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+  o.connect(g).connect(AC.destination);activeBeeps++;
+  o.onended=()=>{activeBeeps=Math.max(0,activeBeeps-1)};
+  o.start();o.stop(AC.currentTime+d)}catch(e){activeBeeps=Math.max(0,activeBeeps-1)}}
 function saveCoins(){try{localStorage.setItem('naagioCoins',coins)}catch(e){}}
 function fmtT(t){t=Math.floor(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')}
 function safeSpot(){let bx=WORLD/2,by=WORLD/2,bd=-1;for(let i=0;i<24;i++){const px=rnd(260,WORLD-260),py=rnd(260,WORLD-260);let d=1e18;bots.forEach(b=>{if(b.alive)d=Math.min(d,Math.hypot(b.segs[0].x-px,b.segs[0].y-py))});if(d>bd){bd=d;bx=px;by=py}}return{x:bx,y:by}}
@@ -71,6 +83,7 @@ function startGame(name){
   $('overlay').style.display='none';
   player=makeSnake(name||'Papa Naag',chosenCol,14,true);powers=[];parts=[];feed=[];streak=0;rainT=35;magnetT=0;shieldT=0;bossT=55;boss=null;bossWarned=false;
   bots=[];foods=[];runKills=0;runT=0;level=1;freeReviveUsed=false;spawnProtect=5;
+  baseEaten=eaten;baseKills=kills;missionCd=1.5; // nayi run me purana total mission turant complete na kare
   for(let i=0;i<16;i++)bots.push(makeSnake(NAMES[i%NAMES.length],COLORS[i%COLORS.length],Math.floor(i<3?rnd(32,52):rnd(8,36))));
   const sp=safeSpot();player.segs.forEach((g,i)=>{g.x=sp.x-Math.cos(player.ang)*i*10;g.y=sp.y-Math.sin(player.ang)*i*10});
   if(startBonus){shieldT=20;magnetT=8;startBonus=false;feed.push({txt:'🛡️+🧲 Start bonus ON!',t:4})}
@@ -212,10 +225,15 @@ function update(dt){
   if(rainT<=0){rainT=45;feed.push({txt:'⭐ GOLDEN RAIN! Big food everywhere!',t:4});beep(1318,.3);
     for(let i=0;i<70;i++)foods.push({x:rnd(40,WORLD-40),y:rnd(40,WORLD-40),r:rnd(9,14),col:'#facc15',v:5,ph:rnd(0,6)})}
   feed=feed.filter(f=>(f.t-=dt)>0);if(feed.length>6)feed=feed.slice(-6);
-  // missions
+  // missions — har cycle me goal badhta hai, taaki lambai wala mission
+  // purani lambai se turant baar-baar complete na ho; ek completion ke
+  // baad 1.5s ka gap bhi hai, coin/awaaz spam nahi hoga.
+  missionCd=Math.max(0,missionCd-dt);
   const m=MISSIONS[missionIdx%MISSIONS.length];
+  const cycle=Math.floor(missionIdx/MISSIONS.length);
+  const mGoal=m.key==='len'?m.goal+cycle*80:m.goal+cycle*(m.key==='eaten'?40:2);
   const mv=m.key==='eaten'?eaten-baseEaten:m.key==='kills'?kills-baseKills:Math.floor(player.len);
-  if(mv>=m.goal){missionIdx++;baseEaten=eaten;baseKills=kills;coins+=25;localStorage.setItem('naagioCoins',coins);
+  if(missionCd<=0&&mv>=mGoal){missionIdx++;baseEaten=eaten;baseKills=kills;missionCd=1.5;coins+=25;saveCoins();
     feed.push({txt:'🎯 Mission complete! +25 🪙',t:4});beep(1568,.3)}
   // boss mongoose event
   bossT-=dt;
@@ -304,8 +322,11 @@ function draw(t){
   x.font='800 15px Arial';x.textAlign='left';x.fillStyle='#ffe45e';
   x.fillText('🪙 '+coins,14,H-44);
   const mm=MISSIONS[missionIdx%MISSIONS.length];
+  const mmCycle=Math.floor(missionIdx/MISSIONS.length);
+  const mmGoal=mm.key==='len'?mm.goal+mmCycle*80:mm.goal+mmCycle*(mm.key==='eaten'?40:2);
+  const mmTxt=mm.key==='len'?'Reach length '+mmGoal:mm.key==='eaten'?'Eat '+mmGoal+' orbs':'Defeat '+mmGoal+' snakes';
   const mmv=mm.key==='eaten'?eaten-baseEaten:mm.key==='kills'?kills-baseKills:Math.floor(player?player.len:0);
-  x.fillStyle='#fff';x.fillText('🎯 '+mm.txt+'  '+Math.min(mmv,mm.goal)+'/'+mm.goal+'   ⬆️ Lv'+level+' '+LEVELS[level-1][1],14,H-20);
+  x.fillStyle='#fff';x.fillText('🎯 '+mmTxt+'  '+Math.min(mmv,mmGoal)+'/'+mmGoal+'   ⬆️ Lv'+level+' '+LEVELS[level-1][1],14,H-20);
   // minimap
   const mw=110,mh=110,mx=W-mw-12,my=H-mh-12;
   x.fillStyle='#0008';x.fillRect(mx,my,mw,mh);
