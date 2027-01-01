@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Naag.io - Snake Arena</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>Naag.io - Snake Arena</title><script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:#0d2b1a;font-family:Arial,sans-serif;overflow:hidden;color:#fff;user-select:none}
@@ -21,7 +21,7 @@ input{font-size:20px;font-weight:700;padding:12px 18px;border-radius:999px;borde
 </style></head><body>
 <div id="wrap">
 <canvas id="game"></canvas>
-<div id="hud"><div>🐍 <span id="len">10</span></div><div>🏆 <span id="best">0</span></div><div>💀 <span id="kills">0</span></div></div>
+<div id="hud"><div>🐍 <span id="len">10</span></div><div>⏱️ <span id="time">0:00</span></div><div>🏆 <span id="best">0</span></div><div>💀 <span id="kills">0</span></div></div>
 <div id="board"></div>
 <div id="boostHint">Hold / Space = BOOST ⚡ (uses length)</div>
 <div id="overlay"></div>
@@ -30,11 +30,23 @@ input{font-size:20px;font-weight:700;padding:12px 18px;border-radius:999px;borde
 const c=document.getElementById('game'),x=c.getContext('2d'),$=id=>document.getElementById(id);
 const WORLD=2600;
 let W,H,playing=false,last=0,cam={x:0,y:0},mouse={x:0,y:0,down:false},keys={};
-let player,bots=[],foods=[],powers=[],parts=[],feed=[],kills=0,streak=0,rainT=40,magnetT=0,shieldT=0,chosenCol='#22c55e',coins=+(localStorage.getItem('naagioCoins')||0),hat=localStorage.getItem('naagioHat')||'',eaten=0,missionIdx=0,bossT=70,boss=null,best=+(localStorage.getItem('naagioBest')||0);
+let player,bots=[],foods=[],powers=[],parts=[],feed=[],kills=0,runKills=0,streak=0,rainT=35,magnetT=0,shieldT=0,runT=0,spawnProtect=0,level=1,deaths=0,lastInter=0,freeReviveUsed=false,startBonus=false,pendingReward=null,bossWarned=false,reviveTimer=null,chosenCol='#22c55e',coins=+(localStorage.getItem('naagioCoins')||0),hat=localStorage.getItem('naagioHat')||'',eaten=0,missionIdx=0,baseEaten=0,baseKills=0,bossT=70,boss=null,best=+(localStorage.getItem('naagioBest')||0);
 const NAMES=['Raja','Maa','Chhotu','Cobra','Nagu','Sheru','Billi','Mongoose','King','Queen','Tiger','Falcon','Rocky','Simba','Zoya','Arjun','Priya','Dev','Kiran','Rani'];
 const COLORS=['#22c55e','#eab308','#ef4444','#3b82f6','#a855f7','#ec4899','#f97316','#14b8a6','#84cc16','#f43f5e'];
+const LEVELS=[[0,'Chhotu Naag'],[25,'Naag'],[45,'Bada Naag'],[70,'Cobra King'],[100,'Raja Naag'],[140,'Maha Naag'],[190,'Naag Devta'],[250,'🐉 DRAGON NAAG']];
 const MISSIONS=[{txt:'Eat 40 orbs',goal:40,key:'eaten'},{txt:'Defeat 2 snakes',goal:2,key:'kills'},{txt:'Reach length 60',goal:60,key:'len'},{txt:'Eat 120 orbs',goal:120,key:'eaten'},{txt:'Defeat 5 snakes',goal:5,key:'kills'},{txt:'Reach length 120',goal:120,key:'len'}];
 let AC=null;function beep(f,d,t='triangle',v=.12){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.type=t;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+function saveCoins(){try{localStorage.setItem('naagioCoins',coins)}catch(e){}}
+function fmtT(t){t=Math.floor(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')}
+function safeSpot(){let bx=WORLD/2,by=WORLD/2,bd=-1;for(let i=0;i<24;i++){const px=rnd(260,WORLD-260),py=rnd(260,WORLD-260);let d=1e18;bots.forEach(b=>{if(b.alive)d=Math.min(d,Math.hypot(b.segs[0].x-px,b.segs[0].y-py))});if(d>bd){bd=d;bx=px;by=py}}return{x:bx,y:by}}
+function watchAd(placement,cb){
+  try{
+    if(window.bridge&&bridge.advertisement&&bridge.advertisement.isRewardedSupported){
+      pendingReward=cb;bridge.advertisement.showRewarded(placement);return;
+    }
+  }catch(e){}
+  cb(); // no ad platform (GitHub test): free fallback
+}
 function resize(){W=c.width=innerWidth;H=c.height=innerHeight;mouse.x=W/2;mouse.y=H/3}
 addEventListener('resize',resize);resize();
 c.addEventListener('pointermove',e=>{mouse.x=e.clientX;mouse.y=e.clientY});
@@ -49,18 +61,25 @@ function makeSnake(name,col,len,isPlayer){
   return{name,col,len,ang,segs,isPlayer:!!isPlayer,alive:true,aiT:0,tx:sx,ty:sy,boost:false,score:len};
 }
 function spawnFood(n,big){
-  for(let i=0;i<n;i++)foods.push({x:rnd(40,WORLD-40),y:rnd(40,WORLD-40),r:big?rnd(9,14):rnd(4,7),col:COLORS[Math.floor(Math.random()*COLORS.length)],v:big?5:1,ph:rnd(0,6)});
+  for(let i=0;i<n;i++){
+    let fx=rnd(40,WORLD-40),fy=rnd(40,WORLD-40);
+    if(!big&&foods.length>20&&Math.random()<.45){const c=foods[Math.floor(Math.random()*foods.length)];fx=Math.max(40,Math.min(WORLD-40,c.x+rnd(-90,90)));fy=Math.max(40,Math.min(WORLD-40,c.y+rnd(-90,90)))}
+    foods.push({x:fx,y:fy,r:big?rnd(9,14):rnd(4,7),col:COLORS[Math.floor(Math.random()*COLORS.length)],v:big?5:1,ph:rnd(0,6)});
+  }
 }
 function startGame(name){
   $('overlay').style.display='none';
-  player=makeSnake(name||'Papa Naag',chosenCol,14,true);powers=[];parts=[];feed=[];streak=0;rainT=40;magnetT=0;shieldT=0;eaten=0;bossT=70;boss=null;
-  bots=[];foods=[];kills=0;
-  for(let i=0;i<16;i++)bots.push(makeSnake(NAMES[i%NAMES.length],COLORS[i%COLORS.length],Math.floor(rnd(10,70))));
-  spawnFood(420);playing=true;beep(660,.15);
+  player=makeSnake(name||'Papa Naag',chosenCol,14,true);powers=[];parts=[];feed=[];streak=0;rainT=35;magnetT=0;shieldT=0;bossT=55;boss=null;bossWarned=false;
+  bots=[];foods=[];runKills=0;runT=0;level=1;freeReviveUsed=false;spawnProtect=5;
+  for(let i=0;i<16;i++)bots.push(makeSnake(NAMES[i%NAMES.length],COLORS[i%COLORS.length],Math.floor(i<3?rnd(32,52):rnd(8,36))));
+  const sp=safeSpot();player.segs.forEach((g,i)=>{g.x=sp.x-Math.cos(player.ang)*i*10;g.y=sp.y-Math.sin(player.ang)*i*10});
+  if(startBonus){shieldT=20;magnetT=8;startBonus=false;feed.push({txt:'🛡️+🧲 Start bonus ON!',t:4})}
+  feed.push({txt:'✨ 5s suraksha — bada bano!',t:4});
+  spawnFood(680);playing=true;beep(660,.15);
 }
 function showStart(){
   $('overlay').style.display='flex';
-  $('overlay').innerHTML='<h1>🐍 NAAG.io</h1><p>Eat the glowing orbs to grow. Trap other snakes — if their head hits your body, they burst into food! Don\'t hit anyone\'s body.</p><p>🖱️ Mouse / finger to steer &nbsp;•&nbsp; Hold = BOOST ⚡</p><input id="nameIn" maxlength="14" value="Papa Naag"><div id="skins" style="display:flex;gap:10px"></div><p style="font-size:14px">Pick your snake colour</p><div id="hats" style="display:flex;gap:8px;align-items:center"></div><p style="font-size:14px">🪙 <span id="coinCt"></span> coins — hats unlock with coins</p><button id="playBtn">▶ PLAY</button>'+(best?'<p class="big">🏆 Best length: '+best+'</p>':'');
+  $('overlay').innerHTML='<h1>🐍 NAAG.io</h1><p>Eat the glowing orbs to grow. Trap other snakes — if their head hits your body, they burst into food! Don\'t hit anyone\'s body.</p><p>🖱️ Mouse / finger to steer &nbsp;•&nbsp; Hold = BOOST ⚡</p><input id="nameIn" maxlength="14" value="Papa Naag"><div id="skins" style="display:flex;gap:10px"></div><p style="font-size:14px">Pick your snake colour</p><div id="hats" style="display:flex;gap:8px;align-items:center"></div><p style="font-size:14px">🪙 <span id="coinCt"></span> coins — hats unlock with coins</p><div id="dailyBox"></div><button id="bonusBtn" style="background:#f59e0b;box-shadow:0 6px 0 #92400e;font-size:19px;padding:11px 30px">📺 FREE Shield + Magnet</button><button id="playBtn">▶ PLAY</button>'+(best?'<p class="big">🏆 Best length: '+best+'</p>':'');
   const sk=$('skins');COLORS.slice(0,7).forEach(col=>{const b=document.createElement('button');b.style.cssText='width:42px;height:42px;border-radius:50%;padding:0;background:'+col+';box-shadow:none;border:3px solid '+(col===chosenCol?'#fff':'transparent');b.onclick=()=>{chosenCol=col;showStart()};sk.appendChild(b)});
   $('coinCt').textContent=coins;
   const ht=$('hats');[['🎩',30],['🕶️',50],['🎓',80],['👒',120]].forEach(([h,cost])=>{
@@ -68,6 +87,12 @@ function showStart(){
     b.style.cssText='font-size:20px;padding:6px 12px;background:'+(hat===h?'#22c55e':'#374151')+';box-shadow:none';
     b.onclick=()=>{if(hat===h){hat=''}else if(coins>=cost){if(!localStorage.getItem('hat'+h)){coins-=cost;localStorage.setItem('hat'+h,'1');localStorage.setItem('naagioCoins',coins)}hat=h}
       localStorage.setItem('naagioHat',hat);showStart()};ht.appendChild(b)});
+  const today=new Date().toDateString();
+  if(localStorage.getItem('naagioDaily')!==today){
+    $('dailyBox').innerHTML='<button id="dailyBtn" style="background:#eab308;box-shadow:0 6px 0 #854d0e;font-size:19px;padding:11px 30px">🎁 Daily Reward +50 🪙</button>';
+    $('dailyBtn').onclick=()=>{coins+=50;saveCoins();localStorage.setItem('naagioDaily',today);beep(1568,.3);showStart()};
+  }
+  $('bonusBtn').onclick=()=>{watchAd('start_bonus',()=>{startBonus=true;$('bonusBtn').textContent='✅ Bonus taiyaar — PLAY dabao!';$('bonusBtn').disabled=true})};
   $('playBtn').onclick=()=>startGame($('nameIn').value.trim()||'Papa Naag');
 }
 function die(s,killer){
@@ -75,26 +100,41 @@ function die(s,killer){
   s.alive=false;if(s.isPlayer)streak=0;
   s.segs.forEach((g,i)=>{if(i%2===0)foods.push({x:g.x+rnd(-14,14),y:g.y+rnd(-14,14),r:rnd(7,12),col:s.col,v:4,ph:rnd(0,6)})});
   if(s.isPlayer){
-    playing=false;const L=Math.floor(s.len);const isBest=L>best;
+    playing=false;deaths++;const L=Math.floor(s.len);const isBest=L>best;
     if(isBest){best=L;localStorage.setItem('naagioBest',best)}
     beep(110,.5,'sawtooth',.2);
+    const adRevive=!!(window.bridge&&bridge.advertisement&&bridge.advertisement.isRewardedSupported);
+    const canRevive=adRevive||!freeReviveUsed;
     $('overlay').style.display='flex';
-    $('overlay').innerHTML='<h1>💀 GAME OVER</h1><p class="big">🐍 Length: '+L+(isBest?' 🎉 NEW BEST!':'')+'</p><p>💀 Snakes defeated: '+kills+' &nbsp; 🏆 Best: '+best+'</p><button id="againBtn">↻ PLAY AGAIN</button><button id="shareBtn" style="background:#229ED9;box-shadow:0 6px 0 #146a94">📨 Challenge Friends</button>';
-    $('againBtn').onclick=()=>startGame(s.name);
-    const sb=$('shareBtn');if(sb)sb.onclick=()=>{const txt='🐍 I scored length '+L+' in NAAG.io! Can you beat me?';
-      const url='https://t.me/share/url?url='+encodeURIComponent(location.href)+'&text='+encodeURIComponent(txt);
-      if(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.openTelegramLink)Telegram.WebApp.openTelegramLink(url);else window.open(url,'_blank')};
+    $('overlay').innerHTML='<h1>💀 GAME OVER</h1><p class="big">🐍 Length: '+L+(isBest?' 🎉 NEW BEST!':'')+'</p><p>⏱️ Survived: '+fmtT(runT)+' &nbsp; 💀 Defeated: '+runKills+' &nbsp; 🏆 Best: '+best+'</p>'+(isBest?'':'<p>Best todne ke liye sirf '+(best-L+1)+' aur chahiye tha!</p>')+(canRevive?'<button id="reviveBtn" style="background:#f59e0b;box-shadow:0 6px 0 #92400e">'+(adRevive?'📺 REVIVE — ad dekho, wahi lambai!':'✨ FREE REVIVE — wahi lambai!')+' <span id="revCt">10</span></button>':'')+'<button id="againBtn">↻ PLAY AGAIN</button>';
+    if(canRevive){
+      let ct=10;clearInterval(reviveTimer);
+      reviveTimer=setInterval(()=>{ct--;const e=$('revCt');if(!e||ct<0){clearInterval(reviveTimer);const b=$('reviveBtn');if(b)b.style.display='none';return}e.textContent=ct},1000);
+      $('reviveBtn').onclick=()=>{clearInterval(reviveTimer);$('reviveBtn').disabled=true;$('reviveBtn').textContent='⏳ Ad aa raha hai...';
+        watchAd('revive',()=>revive(s))};
+    }
+    $('againBtn').onclick=()=>{clearInterval(reviveTimer);
+      try{if(deaths%2===0&&Date.now()-lastInter>60000&&window.bridge&&bridge.advertisement&&bridge.advertisement.isInterstitialSupported){lastInter=Date.now();bridge.advertisement.showInterstitial('game_over')}}catch(e){}
+      startGame(s.name)};
   }else{
-    if(killer&&killer.isPlayer){kills++;streak++;feed.push({txt:'💀 You defeated '+s.name+(streak>=3?'  🔥 x'+streak+' streak!':''),t:3});beep(880,.2);setTimeout(()=>beep(1174,.2),90)}else if(killer){feed.push({txt:'💀 '+killer.name+' defeated '+s.name,t:3})}
-    setTimeout(()=>{if(playing){const i=bots.indexOf(s);if(i>=0)bots[i]=makeSnake(NAMES[Math.floor(Math.random()*NAMES.length)],COLORS[Math.floor(Math.random()*COLORS.length)],Math.floor(rnd(10,40)))}},2500);
+    if(killer&&killer.isPlayer){kills++;runKills++;streak++;feed.push({txt:'💀 You defeated '+s.name+(streak>=3?'  🔥 x'+streak+' streak!':''),t:3});beep(880,.2);setTimeout(()=>beep(1174,.2),90)}else if(killer){feed.push({txt:'💀 '+killer.name+' defeated '+s.name,t:3})}
+    setTimeout(()=>{if(playing){const i=bots.indexOf(s);if(i>=0)bots[i]=makeSnake(NAMES[Math.floor(Math.random()*NAMES.length)],COLORS[Math.floor(Math.random()*COLORS.length)],Math.floor(rnd(10,34+Math.min(46,runT/8))))}},2500);
   }
+}
+function revive(s){
+  freeReviveUsed=true;
+  s.len=Math.max(14,s.len*0.8);s.alive=true;
+  const sp=safeSpot();s.ang=rnd(0,6.28);s.segs=[];
+  for(let i=0;i<Math.floor(s.len);i++)s.segs.push({x:sp.x-Math.cos(s.ang)*i*10,y:sp.y-Math.sin(s.ang)*i*10});
+  shieldT=5;spawnProtect=3;playing=true;$('overlay').style.display='none';
+  feed.push({txt:'✨ REVIVE! Shield 5s — badla lo!',t:4});beep(1046,.3);
 }
 function moveSnake(s,dt,targetAng,boost){
   let d=targetAng-s.ang;
   while(d>Math.PI)d-=6.283;while(d<-Math.PI)d+=6.283;
-  const turn=(s.isPlayer?3.4:2.4)*dt;
+  const turn=(s.isPlayer?3.9:2.4)*dt;
   s.ang+=Math.max(-turn,Math.min(turn,d));
-  const sp=(boost&&s.len>16?330:185)*(1-Math.min(.35,s.len/900));
+  const sp=(boost&&s.len>16?330:185)*(1-Math.min(.35,s.len/900))*(s.isPlayer?1:1+Math.min(.22,runT/900));
   const head=s.segs[0];
   head.x+=Math.cos(s.ang)*sp*dt;head.y+=Math.sin(s.ang)*sp*dt;
   head.x=Math.max(24,Math.min(WORLD-24,head.x));head.y=Math.max(24,Math.min(WORLD-24,head.y));
@@ -110,6 +150,7 @@ function moveSnake(s,dt,targetAng,boost){
   s.score=Math.floor(s.len);
 }
 function update(dt){
+  runT+=dt;spawnProtect=Math.max(0,spawnProtect-dt);
   // player steering
   const boost=mouse.down||keys[' '];
   const ta=Math.atan2(mouse.y-H/2,mouse.x-W/2);
@@ -123,7 +164,12 @@ function update(dt){
       let bestF=null,bd=1e9;
       for(let i=0;i<foods.length;i+=7){const f=foods[i],d=(f.x-head.x)**2+(f.y-head.y)**2;if(d<bd){bd=d;bestF=f}}
       if(bestF){b.tx=bestF.x;b.ty=bestF.y}
-      if(player.alive&&b.len>player.len*1.4&&Math.hypot(player.segs[0].x-head.x,player.segs[0].y-head.y)<420){
+      // avoid bodies ahead so rivals survive & grow
+      const px=head.x+Math.cos(b.ang)*80,py=head.y+Math.sin(b.ang)*80;
+      [player,...bots].forEach(o=>{if(o===b||!o.alive)return;
+        for(let i=4;i<o.segs.length;i+=4){const g=o.segs[i];
+          if(Math.hypot(g.x-px,g.y-py)<46){b.tx=head.x-Math.sin(b.ang)*260;b.ty=head.y+Math.cos(b.ang)*260;b.boost=false;break}}});
+      if(player.alive&&spawnProtect<=0&&(runT>75||player.len>50)&&b.len>player.len*1.5&&Math.hypot(player.segs[0].x-head.x,player.segs[0].y-head.y)<380){
         b.tx=player.segs[0].x+Math.cos(player.ang)*90;b.ty=player.segs[0].y+Math.sin(player.ang)*90;b.boost=true;
       }else b.boost=Math.random()<.12;
     }
@@ -138,13 +184,13 @@ function update(dt){
     const head=s.segs[0],rad=16+Math.min(22,s.len/14);
     foods=foods.filter(f=>{
       if(Math.abs(f.x-head.x)<rad+f.r&&Math.abs(f.y-head.y)<rad+f.r&&Math.hypot(f.x-head.x,f.y-head.y)<rad+f.r){
-        s.len+=f.v*0.55;if(s.isPlayer){eaten++;if(f.v>=4){coins+=2;beep(740,.08)}}return false}
+        s.len+=f.v*0.8*(s.isPlayer&&s.len<40?1.8:1)/(1+Math.max(0,s.len-120)/260);if(s.isPlayer){eaten++;if(f.v>=4){coins+=2;beep(740,.08)}}return false}
       return true});
   });
-  if(foods.length<380)spawnFood(60);
+  if(foods.length<600)spawnFood(80);
   // collisions: head vs other body
   all.forEach(s=>{
-    if(!s.alive)return;const head=s.segs[0];
+    if(!s.alive)return;if(s.isPlayer&&spawnProtect>0)return;const head=s.segs[0];
     for(const o of all){
       if(o===s||!o.alive)continue;
       const orad=13+Math.min(20,o.len/16);
@@ -161,22 +207,28 @@ function update(dt){
   powers=powers.filter(pw=>{const h=player.segs[0];
     if(Math.hypot(pw.x-h.x,pw.y-h.y)<44){if(pw.ty==='magnet'){magnetT=8;feed.push({txt:'🧲 MAGNET 8s — food flies to you!',t:3})}else{shieldT=20;feed.push({txt:'🛡️ SHIELD — one free save!',t:3})}beep(1046,.2);return false}return true});
   magnetT=Math.max(0,magnetT-dt);shieldT=Math.max(0,shieldT-dt);
-  if(magnetT>0){const h=player.segs[0];foods.forEach(f=>{const d=Math.hypot(f.x-h.x,f.y-h.y);if(d<260&&d>1){f.x+=(h.x-f.x)*dt*4;f.y+=(h.y-f.y)*dt*4}})}
+  {const h=player.segs[0],mr=magnetT>0?280:95;foods.forEach(f=>{const d=Math.hypot(f.x-h.x,f.y-h.y);if(d<mr&&d>1){const pull=magnetT>0?4:2.2;f.x+=(h.x-f.x)*dt*pull;f.y+=(h.y-f.y)*dt*pull}})}
   rainT-=dt;
   if(rainT<=0){rainT=45;feed.push({txt:'⭐ GOLDEN RAIN! Big food everywhere!',t:4});beep(1318,.3);
     for(let i=0;i<70;i++)foods.push({x:rnd(40,WORLD-40),y:rnd(40,WORLD-40),r:rnd(9,14),col:'#facc15',v:5,ph:rnd(0,6)})}
-  feed=feed.filter(f=>(f.t-=dt)>0);
+  feed=feed.filter(f=>(f.t-=dt)>0);if(feed.length>6)feed=feed.slice(-6);
   // missions
   const m=MISSIONS[missionIdx%MISSIONS.length];
-  const mv=m.key==='eaten'?eaten:m.key==='kills'?kills:Math.floor(player.len);
-  if(mv>=m.goal){missionIdx++;coins+=25;localStorage.setItem('naagioCoins',coins);
+  const mv=m.key==='eaten'?eaten-baseEaten:m.key==='kills'?kills-baseKills:Math.floor(player.len);
+  if(mv>=m.goal){missionIdx++;baseEaten=eaten;baseKills=kills;coins+=25;localStorage.setItem('naagioCoins',coins);
     feed.push({txt:'🎯 Mission complete! +25 🪙',t:4});beep(1568,.3)}
   // boss mongoose event
   bossT-=dt;
-  if(bossT<=0&&!boss){boss=makeSnake('🦡 BOSS Mongoose','#78716c',90);bots.push(boss);bossT=75;
+  if(bossT<10&&bossT>0&&!bossWarned){bossWarned=true;feed.push({txt:'⚠️ 10s me BOSS Mongoose aayega!',t:4});beep(392,.3)}
+  if(bossT<=0&&!boss){boss=makeSnake('🦡 BOSS Mongoose','#78716c',90);bots.push(boss);bossT=75;bossWarned=false;
     feed.push({txt:'⚠️ BOSS MONGOOSE aa gaya! Use harao, bada inaam!',t:5});beep(196,.5,'sawtooth')}
   if(boss&&!boss.alive){coins+=60;localStorage.setItem('naagioCoins',coins);
     feed.push({txt:'🏆 BOSS hara diya! +60 🪙',t:5});boss=null}
+  let nl=1;LEVELS.forEach((lv,i)=>{if(player.len>=lv[0])nl=i+1});
+  if(nl>level){level=nl;const bonus=level*10;coins+=bonus;saveCoins();shieldT=Math.max(shieldT,3);
+    feed.push({txt:'⬆️ LEVEL '+level+' — '+LEVELS[level-1][1]+'! +'+bonus+' 🪙',t:4});
+    beep(880,.15);setTimeout(()=>beep(1174,.15),110);setTimeout(()=>beep(1568,.25),220)}
+  $('time').textContent=fmtT(runT);
   cam.x=player.segs[0].x-W/2;cam.y=player.segs[0].y-H/2;
   $('len').textContent=Math.floor(player.len);
   $('best').textContent=Math.max(best,Math.floor(player.len));
@@ -185,6 +237,7 @@ function update(dt){
   $('board').innerHTML='<div style="color:#ffe45e"><span>🏆 TOP SNAKES</span></div>'+ranked.map((s,i)=>'<div style="'+(s.isPlayer?'color:#7CFC00':'')+'"><span>'+(i+1)+'. '+s.name+'</span><span>'+Math.floor(s.len)+'</span></div>').join('');
 }
 function drawSnake(s,t){
+  if(s.isPlayer&&spawnProtect>0)x.globalAlpha=.55+.35*Math.sin(t*10);
   const rad=13+Math.min(20,s.len/16);
   for(let i=s.segs.length-1;i>=0;i--){
     const g=s.segs[i],sx=g.x-cam.x,sy=g.y-cam.y;
@@ -207,6 +260,7 @@ function drawSnake(s,t){
   x.font='800 13px Arial';x.textAlign='center';
   x.lineWidth=3;x.strokeStyle='#0009';x.strokeText(s.name,hx,hy-rad-9);
   x.fillStyle='#fff';x.fillText(s.name,hx,hy-rad-9);
+  x.globalAlpha=1;
   if(window.__top===s){x.font='24px serif';x.fillText('👑',hx,hy-rad-30)}else if(s.isPlayer&&hat){x.font='22px serif';x.fillText(hat,hx,hy-rad-26)}
 }
 function shade(hex){const n=parseInt(hex.slice(1),16);let r=(n>>16)&255,g=(n>>8)&255,b=n&255;r*=0.75;g*=0.75;b*=0.75;return'rgb('+(r|0)+','+(g|0)+','+(b|0)+')'}
@@ -250,8 +304,8 @@ function draw(t){
   x.font='800 15px Arial';x.textAlign='left';x.fillStyle='#ffe45e';
   x.fillText('🪙 '+coins,14,H-44);
   const mm=MISSIONS[missionIdx%MISSIONS.length];
-  const mmv=mm.key==='eaten'?eaten:mm.key==='kills'?kills:Math.floor(player?player.len:0);
-  x.fillStyle='#fff';x.fillText('🎯 '+mm.txt+'  '+Math.min(mmv,mm.goal)+'/'+mm.goal,14,H-20);
+  const mmv=mm.key==='eaten'?eaten-baseEaten:mm.key==='kills'?kills-baseKills:Math.floor(player?player.len:0);
+  x.fillStyle='#fff';x.fillText('🎯 '+mm.txt+'  '+Math.min(mmv,mm.goal)+'/'+mm.goal+'   ⬆️ Lv'+level+' '+LEVELS[level-1][1],14,H-20);
   // minimap
   const mw=110,mh=110,mx=W-mw-12,my=H-mh-12;
   x.fillStyle='#0008';x.fillRect(mx,my,mw,mh);
@@ -266,9 +320,13 @@ function loop(ts){
   else if(player){cam.x=player.segs[0].x-W/2;cam.y=player.segs[0].y-H/2}
   draw(ts/1000);
 }
-try{if(window.Telegram&&Telegram.WebApp){Telegram.WebApp.ready();Telegram.WebApp.expand();
- const u=Telegram.WebApp.initDataUnsafe&&Telegram.WebApp.initDataUnsafe.user;
- if(u&&u.first_name){const ni=document.getElementById('nameIn');if(ni)ni.value=u.first_name.slice(0,14)}
-}}catch(e){}
+addEventListener('keydown',e=>{if(!playing&&(e.key==='Enter'||e.key===' ')){const b=$('againBtn')||$('playBtn');if(b){e.preventDefault();b.click()}}});
 showStart();requestAnimationFrame(loop);
+try{if(window.bridge){bridge.initialize().then(()=>{try{bridge.platform.sendMessage('game_ready')}catch(e){}
+  try{bridge.advertisement.on(bridge.EVENT_NAME.REWARDED_STATE_CHANGED,state=>{
+    if(state==='rewarded'&&pendingReward){const cb=pendingReward;pendingReward=null;cb()}
+    else if(state==='closed'||state==='failed'){pendingReward=null;
+      const rb=$('reviveBtn');if(rb){rb.disabled=false;rb.innerHTML='📺 REVIVE — ad dekho, wahi lambai!'}
+      const bb=$('bonusBtn');if(bb&&!startBonus){bb.disabled=false;bb.textContent='📺 FREE Shield + Magnet'}}
+  })}catch(e){}}).catch(()=>{})}}catch(e){}
 </script></body></html>
